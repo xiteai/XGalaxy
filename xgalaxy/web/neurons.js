@@ -2,7 +2,7 @@
 (() => {
   const S = { neurons: true, dim: .16, paused: false, follow: false, advanced: false, recording: null, glow: 1800, speed: 950 };
   const heat = new Map(), totals = new Map(), lastFire = new Map(), travels = [], feed = [];
-  let fireCount = 0, fireRate = 0, looping = false, isApp = false;
+  let fireCount = 0, fireRate = 0, looping = false, isApp = false, exactMode = false;
   const post = (u, b) => fetch(u, { method: "POST", headers: { "Content-Type": "application/json", "X-XGalaxy": window.XG_TOKEN || "" },
     body: JSON.stringify(b || {}) }).then(r => r.json()).catch(() => ({}));
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -178,7 +178,7 @@
   }
   setInterval(() => {
     fireRate = fireCount; fireCount = 0;
-    const r = $("gg-rate"); if (r) r.textContent = fireRate;
+    const r = $("gg-rate"); if (r) r.textContent = fireRate.toLocaleString() + (exactMode ? " calls/s" : " neurons/s");
     if (S.advanced && panel.classList.contains("open") && !panel.matches(":hover")) {
       renderHot();
       $("gg-feed").innerHTML = feed.slice(0, 30).map(([a, b, t]) => `<div data-i="${b}"><span class="s" style="flex:none">${t}</span><span class="s">${esc(nodes[a][0])} →</span><span class="n">${esc(nodes[b][0])}</span></div>`).join("");
@@ -198,7 +198,7 @@
   function onEvent(m) {
     if (m.type === "live") {
       liveLine.className = m.on ? "on" : "";
-      liveLine.innerHTML = m.on ? `<i></i>LIVE · ${m.pids.length} process${m.pids.length > 1 ? "es" : ""} · <span id="gg-rate">0</span> neurons/s · ${m.source || ""}` : "○ app not running · showing structure";
+      liveLine.innerHTML = m.on ? `<i></i>LIVE · ${m.pids.length} process${m.pids.length > 1 ? "es" : ""} · <span id="gg-rate">0</span> · ${m.source || ""}` : "○ app not running · showing structure";
       if (m.on) toast("App detected: live neurons on");
     } else if (m.type === "rest" && !S.paused) {
       // waiting threads: dim heartbeat along their real call paths, spread across the beat so it never looks frozen
@@ -210,10 +210,12 @@
     } else if (m.type === "pulse" && !S.paused) {
       const now = performance.now();
       if (S.recording) S.recording.events.push({ t: Date.now(), fire: m.fire.map(i => nodes[i][0]), travel: m.travel.map(([a, b]) => [nodes[a][0], nodes[b][0]]) });
+      exactMode = m.calls !== undefined;
+      if (exactMode) fireCount += m.calls;
       for (const i of m.fire) {
         if (!nodes[i]) continue;
         const fresh = !heat.has(i) || now - heat.get(i) > S.glow;
-        if (!heat.has(i) || now - heat.get(i) > 400) { fireCount++; totals.set(i, (totals.get(i) || 0) + 1); }
+        if (!heat.has(i) || now - heat.get(i) > 400) { if (m.calls === undefined) fireCount++; totals.set(i, (totals.get(i) || 0) + 1); }
         if (fresh) depolarize(i, now);
         heat.set(i, now); lastFire.set(i, now);
       }

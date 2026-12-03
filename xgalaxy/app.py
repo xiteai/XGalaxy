@@ -43,7 +43,7 @@ clients, clients_lock = [], threading.Lock()
 
 def emit(msg):
     if msg.get("type") == "live":
-        state["live"] = {"on": msg["on"], "pids": msg["pids"]}
+        state["live"] = {"on": msg["on"], "pids": msg["pids"], "source": msg.get("source")}
     data = ("data: " + json.dumps(msg) + "\n\n").encode()
     with clients_lock:
         for q in clients:

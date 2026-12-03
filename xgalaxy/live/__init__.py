@@ -32,6 +32,7 @@ class LiveTracker:
         self.resting = {}       # (pid, thread) -> (latest waiting chain, time) [sampled]
         self.exact_pairs = {}   # (caller, callee) -> calls this frame          [exact]
         self.exact_fire = set()
+        self.exact_calls = 0     # calls since the last frame [exact]
         self.exact_pids, self.injected, self.injecting = set(), set(), False
         self.receiver = None
         if use_exact and port and exact.available():
@@ -71,6 +72,7 @@ class LiveTracker:
     def _on_exact(self, pid, calls):
         with self.lock:
             for caller, callee, n in calls:
+                self.exact_calls += n
                 self.exact_fire.add(callee)
                 if caller is not None and caller != callee:
                     self.exact_fire.add(caller)
@@ -107,6 +109,7 @@ class LiveTracker:
                 chains = [c for c, _ in self.window.values()]
                 xpairs, self.exact_pairs = self.exact_pairs, {}
                 xfire, self.exact_fire = self.exact_fire, set()
+                ncalls, self.exact_calls = self.exact_calls, 0
                 rest = [c for c, _ in self.resting.values()] if now - last_rest > REST_S else None
             if rest:
                 last_rest = now
@@ -129,7 +132,7 @@ class LiveTracker:
                 sticky[p] = now
             if fire or new:
                 self.emit({"type": "pulse", "fire": list(fire), "travel": [list(p) for p in new],
-                           "steady": [list(p) for p in steady]})
+                           "steady": [list(p) for p in steady], "calls": ncalls})
             if len(last_seen) > 50_000:
                 last_seen = {p: t for p, t in last_seen.items() if now - t < 5}
 
