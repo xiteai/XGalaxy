@@ -4,6 +4,8 @@
 
 By **XiteAI Technologies Pvt. Ltd.** · Powered by [graphify](https://github.com/Graphify-Labs/graphify) (Apache-2.0)
 
+> **Early release (v0.1).** Tested on Windows. macOS and Linux should work but haven't been tested yet. The map works for any language graphify reads, but live neurons follow Python apps only. Bug reports are welcome in [Issues](https://github.com/xiteai/XGalaxy/issues).
+
 ## What it does
 
 - **Maps any codebase.** graphify extracts the code structure from the AST (local, no API key). XGalaxy lays it out as a WebGL galaxy you can pan, zoom, search and export as a 4K PNG.
