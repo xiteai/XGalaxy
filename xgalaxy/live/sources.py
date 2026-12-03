@@ -31,24 +31,19 @@ class AustinSource:
 
     @classmethod
     def available(cls):
-        try:
-            import austin.format.mojo  # noqa: F401
-            return bool(cls.exe)
-        except ImportError:
-            return False
+        return bool(cls.exe)
 
     def run(self):
-        from austin.format.mojo import AustinSample, MojoStreamReader
+        from .mojo import samples
         # -P pipe mode streams unbuffered, -f adds the idle flag, -C follows the app's child processes
         self.proc = subprocess.Popen([self.exe, "-P", "-f", "-C", "-i", f"{self.interval_ms}ms", "-p", str(self.pid)],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
         try:
-            for ev in MojoStreamReader(self.proc.stdout):
+            for pid, thread, idle, frames in samples(self.proc.stdout):
                 if not self.alive():
                     break
-                if isinstance(ev, AustinSample) and ev.frames:
-                    self.on_stack(ev.pid, ev.thread, bool(ev.idle),
-                                  [(f.filename, f.function, f.line or 0) for f in ev.frames])
+                if frames:
+                    self.on_stack(pid, thread, idle, frames)
         except Exception:
             pass
         finally:
