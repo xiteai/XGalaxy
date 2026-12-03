@@ -1,0 +1,12 @@
+XGalaxy
+Copyright 2026 XiteAI Technologies Pvt. Ltd.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product uses graphify (https://github.com/Graphify-Labs/graphify),
+Copyright 2026 Safi Shamsi and the Graphify contributors, licensed under the
+Apache License, Version 2.0. graphify is installed as a dependency and is not
+modified or redistributed here. "Graphify" is a name of its respective owners;
+XGalaxy is not affiliated with or endorsed by them.
+
+Live tracking uses py-spy (MIT), psutil (BSD-3-Clause) and pywebview (BSD-3-Clause).

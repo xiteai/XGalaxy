@@ -1,0 +1,5 @@
+graphifyy==0.9.125
+numpy
+psutil
+py-spy
+pywebview

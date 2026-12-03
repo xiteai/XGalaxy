@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+gfy/
+.venv/
+cache/
+recordings/
+screenshots/
+config.json
+graphify-out/
+*.html
+!cosmic/*.html
