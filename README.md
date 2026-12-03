@@ -7,7 +7,7 @@ By **XiteAI Technologies Pvt. Ltd.** · Powered by [graphify](https://github.com
 ## What it does
 
 - **Maps any codebase.** graphify extracts the code structure from the AST (local, no API key). XGalaxy lays it out as a WebGL galaxy you can pan, zoom, search and export as a 4K PNG.
-- **Live neurons, every call.** Start your Python app as usual and XGalaxy finds it (default `run_lite.py`, inside the folder you mapped). It attaches a small tracer to the running app and its Python child processes, and every call between your project's functions fires a signal within about 10 ms. Nothing in your project changes, and the tracer removes itself when XGalaxy closes. Waiting threads (event loops, watchdogs) keep a dim resting heartbeat, sampled from outside with [Austin](https://github.com/P403n1x87/austin).
+- **Live neurons, every call.** Start your Python app as usual and XGalaxy finds it: any Python app running a script from the folder you mapped. It attaches a small tracer to the running app and its Python child processes, and every call between your project's functions fires a signal within about 10 ms. Nothing in your project changes, and the tracer removes itself when XGalaxy closes. Waiting threads (event loops, watchdogs) keep a dim resting heartbeat, sampled from outside with [Austin](https://github.com/P403n1x87/austin).
 - **Built for debugging.** It shows the hottest functions, a live call feed and a per-node inspector (fires, references, open in VS Code, show in Explorer). You can also record a session to JSON for later.
 - **Drawn on the GPU.** The neuron layer renders with WebGL2: every fibre, glow and cell of a frame goes out in one draw call.
 - **Always the latest code.** The graph is cached and rebuilt only when your code files change.
@@ -30,7 +30,7 @@ The first run creates a private runtime in `.runtime/` and installs everything t
 python galaxy.py                     # asks for your project folder once, then remembers it
 python galaxy.py "C:/path/to/repo"   # or pass it
 python galaxy.py --pick              # choose a different folder
-python galaxy.py --watch app.py      # auto-detect a different app (its script must be inside the mapped folder)
+python galaxy.py --watch server.py   # only track apps whose command line contains this text
 python galaxy.py --browser           # open in a browser tab instead of an app window
 python galaxy.py --port 8791         # default port is 8790
 ```
@@ -50,6 +50,30 @@ To see live neurons, start your app in another terminal. The status line turns t
 | Clean | hide all controls |
 | Quit | close XGalaxy |
 
+## Colours
+
+Each colour is one of your project's subsystems: its largest top-level folders (a folder holding over a third of the code is split one level deeper). Code from smaller folders, root files and external libraries is blue-grey. The groups also shape the layout, so each subsystem gets its own arm of the galaxy.
+
+To choose the groups yourself, add a look for the project to `config.json` (beside `galaxy.py`, created on first run):
+
+```json
+{
+ "looks": {
+  "c:\\code\\my-app": {
+   "name": "My App",
+   "layers": [["src/api/", 1], ["src/ui/", 3], ["tests/", 6]],
+   "hero_prefixes": ["src/"]
+  }
+ }
+}
+```
+
+The key is the project folder in lower case. `layers` maps path prefixes to colour slots 0–7 (first match wins), `hero_prefixes` limits where the brightest hub stars come from, and `hero_min_degree` sets how many links a hub needs to flare.
+
+## Security
+
+Everything stays on your machine. The server listens on `127.0.0.1` only and answers requests addressed to it by that name. Each run creates a secret token that only XGalaxy's own page receives, and every command needs it, so other websites open in your browser can't control XGalaxy. "Open in VS Code" and "Show in Explorer" only open files inside the mapped folder.
+
 ## Project layout
 
 ```
@@ -65,7 +89,7 @@ New stack sources plug into `xgalaxy/live/sources.py` (list `SOURCES`).
 
 ## How live tracking works
 
-1. **Finding the app.** XGalaxy looks for Python processes whose command line contains the watch text *and* whose script lives in the folder you mapped, so another project's `run_lite.py` is never touched.
+1. **Finding the app.** XGalaxy looks for Python processes whose script (or `-m` module) lives in the folder you mapped, including their Python child processes. Apps from other folders are never touched, even if their scripts have the same name. `--watch` narrows it further to command lines containing that text.
 2. **Exact calls.** XGalaxy places `xgalaxy/probe` inside the running app with debugpy's attach injector (the same one VS Code uses for "Attach to Process"). The probe listens to Python's own call events (`sys.monitoring`, Python 3.12+; a profiler hook on older versions), keeps only calls between functions in your folder, and sends caller → callee counts to XGalaxy over local UDP every 10 ms. Library code is switched off at the first call, so the cost stays at a few percent of one core. If XGalaxy stops answering for three seconds, the probe uninstalls itself.
 3. **Resting rhythm.** Austin samples the same processes from outside to show which threads are waiting (event loops, watchdogs).
 4. **Mapping.** Each function maps to its graphify node by file, name and definition line. Each call lights its cell, and each new caller → callee pair sends a signal along the real fibre.

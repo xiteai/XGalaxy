@@ -3,14 +3,16 @@
     python galaxy.py                 # asks for the folder once, remembers it
     python galaxy.py "C:/path/repo"  # or pass it
     python galaxy.py --pick          # choose a different folder
-    python galaxy.py --watch run_lite.py --port 8790 --browser
+    python galaxy.py --watch main.py --port 8790 --browser
 """
 import argparse
 import hashlib
+import hmac
 import importlib.util
 import json
 import os
 import queue
+import secrets
 import shutil
 import subprocess
 import sys
@@ -29,9 +31,12 @@ RECS = os.path.join(HERE, "recordings")
 GFY = sys.executable
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CODE_EXT = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+# Only XGalaxy's own page gets this; every command must carry it, so other websites open in the
+# browser can't drive the local server.
+TOKEN = secrets.token_urlsafe(24)
 
 state = {"progress": {"phase": "Starting", "pct": 0, "eta": None, "detail": ""}, "html": None,
-         "live": {"on": False, "pids": []}, "folder": None, "watch": "run_lite.py", "live_obj": None,
+         "live": {"on": False, "pids": []}, "folder": None, "watch": "", "live_obj": None,
          "window": None, "gen": 0, "port": 8790}
 clients, clients_lock = [], threading.Lock()
 
@@ -86,11 +91,31 @@ def code_signature(folder):
     return h.hexdigest(), len(files)
 
 
-def run_builder(graph_json, out_html):
-    spec = importlib.util.spec_from_file_location("cosmic_builder", os.path.join(HERE, "cosmic", "build_cosmic_graphify.py"))
+BUILDER = os.path.join(HERE, "cosmic", "build_cosmic_graphify.py")
+
+
+def look_for(folder):
+    """Optional per-project look from the local config ("looks" keyed by folder): name, colour rules, hub stars."""
+    return load_conf().get("looks", {}).get(os.path.normcase(os.path.abspath(folder)), {})
+
+
+def view_signature(folder):
+    """The page is redrawn when the builder or the project's look changes; graphify isn't re-run for that."""
+    h = hashlib.md5(open(BUILDER, "rb").read())
+    h.update(json.dumps(look_for(folder), sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def run_builder(graph_json, out_html, folder):
+    spec = importlib.util.spec_from_file_location("cosmic_builder", BUILDER)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.GRAPH_JSON, mod.OUT_HTML = graph_json, out_html
+    look = look_for(folder)
+    mod.GRAPH_JSON, mod.OUT_HTML, mod.PROJECT_ROOT = graph_json, out_html, folder
+    mod.PROJECT_NAME = look.get("name")
+    mod.LAYER_RULES = look.get("layers")
+    mod.HERO_PREFIXES = look.get("hero_prefixes")
+    mod.HERO_MIN_DEGREE = look.get("hero_min_degree")
     mod.main()
 
 
@@ -106,6 +131,7 @@ def start_build(folder, force=False):
     graph_json = os.path.join(work, "graphify-out", "graph.json")
     out_html = os.path.join(work, "galaxy.html")
     sig_file = os.path.join(work, "signature.txt")
+    view_file = os.path.join(work, "view_signature.txt")
 
     def prog(phase, pct, eta=None, detail=""):
         if gen == state["gen"]:
@@ -115,8 +141,10 @@ def start_build(folder, force=False):
         try:
             prog("Checking for code changes", 2)
             sig, n_files = code_signature(folder)
-            fresh = (not force and os.path.exists(graph_json) and os.path.exists(out_html)
-                     and os.path.exists(sig_file) and open(sig_file).read() == sig)
+            fresh = (not force and os.path.exists(graph_json) and os.path.exists(sig_file)
+                     and open(sig_file).read() == sig)
+            vsig = view_signature(folder)
+            view_fresh = fresh and os.path.exists(out_html) and os.path.exists(view_file) and open(view_file).read() == vsig
             if not fresh:
                 os.makedirs(work, exist_ok=True)
                 est = load_conf().get("extract_secs", {}).get(key) or max(30, n_files * 0.35)
@@ -141,9 +169,11 @@ def start_build(folder, force=False):
                 secs = load_conf().get("extract_secs", {})
                 secs[key] = round(time.time() - t0)
                 save_conf(extract_secs=secs)
-                prog("Drawing the galaxy", 93)
-                run_builder(graph_json, out_html)
                 open(sig_file, "w").write(sig)
+            if not view_fresh:
+                prog("Drawing the galaxy", 93)
+                run_builder(graph_json, out_html, folder)
+                open(view_file, "w").write(vsig)
             if gen != state["gen"]:
                 return
             state["html"] = open(out_html, encoding="utf-8").read()
@@ -187,12 +217,30 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _local(self):
+        """Requests must be addressed to this server by its loopback name (blocks DNS-rebinding pages)."""
+        return self.headers.get("Host", "") in (f"127.0.0.1:{state['port']}", f"localhost:{state['port']}")
+
+    def _trusted(self):
+        origin = self.headers.get("Origin")
+        if origin and origin not in (f"http://127.0.0.1:{state['port']}", f"http://localhost:{state['port']}"):
+            return False
+        return self._local() and hmac.compare_digest(self.headers.get("X-XGalaxy", ""), TOKEN)
+
+    def _inside(self, rel):
+        root = os.path.normcase(os.path.abspath(state["folder"]))
+        f = os.path.normpath(os.path.join(state["folder"], rel or ""))
+        return f if os.path.normcase(f).startswith(root + os.sep) and os.path.exists(f) else None
+
     def do_GET(self):
+        if not self._local():
+            return self._send(403, {})
         p = self.path.split("?")[0]
         if p == "/":
             if not state["html"]:
                 return self._send(200, LOADING, "text/html; charset=utf-8")
-            page = state["html"].replace("</body>", '<script src="/neurons.js"></script></body>', 1)
+            page = state["html"].replace(
+                "</body>", f'<script>window.XG_TOKEN = "{TOKEN}";</script><script src="/neurons.js"></script></body>', 1)
             return self._send(200, page, "text/html; charset=utf-8")
         if p == "/neurons.js":
             return self._send(200, open(os.path.join(PKG, "web", "neurons.js"), "rb").read(), "application/javascript")
@@ -232,6 +280,8 @@ class H(BaseHTTPRequestHandler):
                 clients.remove(q)
 
     def do_POST(self):
+        if not self._trusted():
+            return self._send(403, {})
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}") if n else {}
         p = self.path
@@ -250,8 +300,8 @@ class H(BaseHTTPRequestHandler):
             start_build(state["folder"], force=True)
             return self._send(200, {})
         if p == "/settings":
-            if body.get("watch", "").strip():
-                state["watch"] = body["watch"].strip()
+            if "watch" in body:  # empty = auto: any Python app running a script from the mapped folder
+                state["watch"] = str(body["watch"]).strip()
                 save_conf(watch=state["watch"])
                 if state["live_obj"]:
                     state["live_obj"].watch = state["watch"].lower()
@@ -262,13 +312,23 @@ class H(BaseHTTPRequestHandler):
             json.dump(body, open(f, "w"))
             return self._send(200, {"path": f})
         if p in ("/open", "/reveal"):
-            f = os.path.normpath(os.path.join(state["folder"], body.get("file", "")))
+            f = self._inside(body.get("file"))
+            if not f:  # only files inside the mapped project
+                return self._send(404, {})
+            line = int(body.get("line") or 1)
             if p == "/reveal":
-                subprocess.Popen(["explorer", "/select,", f])
+                if os.name == "nt":
+                    subprocess.Popen(["explorer", "/select,", f])
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", "-R", f])
+                else:
+                    subprocess.Popen(["xdg-open", os.path.dirname(f)])
             elif shutil.which("code"):
-                subprocess.Popen([shutil.which("code"), "-g", f"{f}:{body.get('line', 1)}"])
-            elif os.path.exists(f):
-                os.startfile(f)
+                subprocess.Popen([shutil.which("code"), "-g", f"{f}:{line}"])
+            elif os.name == "nt":
+                os.startfile(os.path.dirname(f))
+            else:
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", os.path.dirname(f)])
             return self._send(200, {})
         if p == "/fullscreen" and state["window"]:
             state["window"].toggle_fullscreen()
@@ -280,13 +340,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("folder", nargs="?")
     ap.add_argument("--pick", action="store_true")
-    ap.add_argument("--watch", help="text in the app's command line to auto-detect (default run_lite.py)")
+    ap.add_argument("--watch", help="only track apps whose command line contains this text "
+                                    "(default: any Python app running a script from the mapped folder)")
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--browser", action="store_true", help="open in a browser tab instead of an app window")
     a = ap.parse_args()
 
     conf = load_conf()
-    state["watch"] = a.watch or conf.get("watch") or "run_lite.py"
+    state["watch"] = a.watch if a.watch is not None else conf.get("watch", "")
     state["port"] = a.port
     folder = a.folder or (None if a.pick else conf.get("folder"))
     if not folder or not os.path.isdir(folder):
@@ -304,7 +365,8 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     start_build(folder)
     url = f"http://127.0.0.1:{a.port}/"
-    print(f"XGalaxy  {folder}\n  {url}   watching for '{state['watch']}'   Ctrl+C or Quit to exit")
+    who = f"apps matching '{state['watch']}'" if state["watch"] else "any Python app run from this folder"
+    print(f"XGalaxy  {folder}\n  {url}   watching {who}   Ctrl+C or Quit to exit")
 
     if not a.browser:
         try:

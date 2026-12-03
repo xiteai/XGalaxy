@@ -1,46 +1,154 @@
 import collections
+import html as htmlmod
 import json
 import math
 import os
+import re
+import subprocess
+import sys
 import time
 import numpy as np
 
-GRAPH_JSON = r"graphify-out\graph.json"
-OUT_HTML = r"galaxy.html"
+# Set by XGalaxy (xgalaxy/app.py), or from the command line: build_cosmic_graphify.py graph.json out.html [project folder]
+GRAPH_JSON = None
+OUT_HTML = None
+PROJECT_ROOT = None      # the mapped folder: names and repo facts come from it
+PROJECT_NAME = None      # shown in the header; defaults to the folder name
+LAYER_RULES = None       # optional [[path prefix, colour slot], ...], first match wins; default: the project's own folders
+HERO_PREFIXES = None     # optional: path prefixes the brightest hub stars may come from
+HERO_MIN_DEGREE = None   # optional: links a hub needs to flare; default: the top 0.5% of the project
 
 PALETTE = [
-    "#ff5533",  # 0: Automation & OS
-    "#3898ff",  # 1: Bridge & Web
-    "#26d97f",  # 2: Queues, Audio, Vision
-    "#f5c542",  # 3: Frontend UI & React
-    "#b87aff",  # 4: AI & Memory
-    "#ff8c38",  # 5: Frontend Public & Vendor
-    "#ff3b6b",  # 6: NON-SHIPPINGS Tests & Docs
-    "#8ea8c3",  # 7: Root & Stdlib
+    "#ff5533",
+    "#3898ff",
+    "#26d97f",
+    "#f5c542",
+    "#b87aff",
+    "#ff8c38",
+    "#ff3b6b",
+    "#8ea8c3",  # 7: root files, small folders, external / stdlib
 ]
+GROUP_SLOTS = [3, 1, 6, 4, 0, 2, 5]  # colour slot for the largest folder, the next, ...
+SKIP_PARTS = {"vendor", "node_modules", "dist", "build", "public", "site-packages", "__pycache__", "third_party"}
+CODE_EXT = {".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".c", ".h",
+            ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".scala", ".lua", ".sh", ".css", ".scss", ".vue",
+            ".svelte", ".dart", ".m", ".mm", ".r", ".jl", ".ex", ".exs", ".zig"}
 
-def classify_layer(src: str, is_ext: bool) -> int:
+
+def area_of(src, split):
+    """A file's subsystem: its top-level folder, or top/sub when that folder holds over a third of the code."""
+    parts = src.split("/")
+    if len(parts) == 1:
+        return None
+    if parts[0] in split and len(parts) > 2:
+        return parts[0] + "/" + parts[1]
+    return parts[0]
+
+
+def folder_groups(raw_nodes):
+    paths = [(n.get("source_file") or "").replace("\\", "/") for n in raw_nodes if n.get("source_file") and not n.get("external")]
+    top = collections.Counter(q.split("/")[0] for q in paths if "/" in q)
+    split = {d for d, c in top.items() if c > max(1, len(paths)) / 3}
+    counts = collections.Counter(a for a in (area_of(q, split) for q in paths) if a)
+    slots = {a: GROUP_SLOTS[k] for k, (a, _) in enumerate(counts.most_common(len(GROUP_SLOTS)))}
+    return slots, split
+
+
+def classify_layer(src: str, is_ext: bool, slots, split) -> int:
     if is_ext or not src:
         return 7
     s = src.replace("\\", "/")
-    if s.startswith("core/"):
-        sub = s.split("/")[1] if len(s.split("/")) > 1 else ""
-        if sub in {"automation", "system_automation", "system", "codebox", "explorer"}:
-            return 0
-        if sub in {"web", "connectors", "wallet", "assets", "lumen"}:
-            return 1
-        if sub in {"priority_queue", "audio", "vision", "ecosystem"}:
-            return 2
-        if sub in {"ai", "memory", "emotion", "pulse", "profile"}:
-            return 4
-        return 1
-    if s.startswith("XOS1 Frontend/public/"):
-        return 5
-    if s.startswith("XOS1 Frontend/"):
-        return 3
-    if s.startswith("NON-SHIPPINGS/"):
-        return 6
-    return 7
+    if LAYER_RULES:
+        for prefix, slot in LAYER_RULES:
+            if s.startswith(prefix):
+                return int(slot)
+        return 7
+    return slots.get(area_of(s, split), 7)
+
+
+def _git(root, *args):
+    try:
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=120,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+        return r.stdout.decode("utf-8", "ignore") if r.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def list_files(root):
+    out = _git(root, "ls-files", "-co", "--exclude-standard", "-z")
+    if out is not None:
+        return [f for f in out.split("\0") if f]
+    files = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if not d.startswith(".") and d not in SKIP_PARTS and d not in {"venv", ".venv", "env"}]
+        files += [os.path.relpath(os.path.join(dp, f), root).replace("\\", "/") for f in fns]
+    return files
+
+
+def _tokens(chars):
+    t = chars / 4  # rough: about four characters per token
+    return f"{t / 1e6:.2f}M" if t >= 1e6 else f"{t / 1e3:.0f}K"
+
+
+def repo_facts(root):
+    """Real numbers from the project's files and git history (per-file line counts are returned for the report)."""
+    R = collections.Counter()
+    lines_of, dirs, chars = {}, set(), 0
+    files = list_files(root) if root else []
+    for rel in files:
+        R["total_files"] += 1
+        d = os.path.dirname(rel)
+        while d:
+            dirs.add(d)
+            d = os.path.dirname(d)
+        try:
+            with open(os.path.join(root, rel), "rb") as f:
+                raw = f.read(4_000_001)
+        except OSError:
+            continue
+        if len(raw) > 4_000_000 or b"\0" in raw[:8192]:
+            continue
+        text = raw.decode("utf-8", "ignore")
+        R["text_files"] += 1
+        n = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+        lines_of[rel] = n
+        R["total_lines"] += n
+        chars += len(text)
+        ext = os.path.splitext(rel)[1].lower()
+        low = rel.lower()
+        if ext in CODE_EXT:
+            R["code_files"] += 1
+            R["code_lines"] += sum(1 for ln in text.splitlines() if ln.strip())
+        name = os.path.basename(low)
+        if ext == ".py":
+            R["python_files"] += 1
+            R["python_lines"] += n
+            R["python_classes"] += len(re.findall(r"(?m)^[ \t]*class\s", text))
+            R["python_functions"] += len(re.findall(r"(?m)^[ \t]*(?:async\s+)?def\s", text))
+            R["python_tests"] += len(re.findall(r"(?m)^[ \t]*(?:async\s+)?def\s+test", text))
+        elif ext in (".ts", ".tsx"):
+            R["ts_files"] += 1
+            R["ts_lines"] += n
+            R["tsx_files"] += ext == ".tsx"
+        elif ext in (".css", ".scss"):
+            R["css_files"] += 1
+            R["css_lines"] += n
+        elif ext in (".md", ".mdx", ".rst"):
+            R["md_files"] += 1
+            R["md_lines"] += n
+        if ext in CODE_EXT and ("test" in low.split("/")[:-1] or "tests" in low.split("/")[:-1] or name.startswith("test_")
+                                or re.search(r"[._-](test|spec)\.", name)):
+            R["test_files"] += 1
+    commits = (_git(root, "rev-list", "--count", "HEAD") or "").strip() if root else ""
+    first = (_git(root, "log", "--reverse", "--format=%as", "--max-parents=0") or "").split() if root else []
+    facts = {k: int(R[k]) for k in ("total_files", "text_files", "total_lines", "code_files", "code_lines", "python_files",
+                                    "python_lines", "python_classes", "python_functions", "python_tests", "ts_files",
+                                    "ts_lines", "tsx_files", "css_files", "css_lines", "md_files", "md_lines", "test_files")}
+    facts.update(directories=len(dirs), tokens=_tokens(chars), commits=int(commits) if commits.isdigit() else 0,
+                 started=first[0] if first else "—")
+    return facts, lines_of
+
 
 def main():
     t0 = time.time()
@@ -93,9 +201,10 @@ def main():
     layers = np.zeros(n_count, dtype=np.int32)
     comms = np.zeros(n_count, dtype=np.int32)
     comm_nodes = collections.defaultdict(list)
+    slots, split = folder_groups(raw_nodes)
     for i, n in enumerate(raw_nodes):
         s = (n.get("source_file") or "").replace("\\", "/")
-        layers[i] = classify_layer(s, bool(n.get("external")))
+        layers[i] = classify_layer(s, bool(n.get("external")), slots, split)
         c = int(n.get("community", 0))
         comms[i] = c
         comm_nodes[c].append(i)
@@ -191,10 +300,16 @@ def main():
         pts = pos[idxs]
         comm_xy[c] = (float(pts[:, 0].mean()), float(pts[:, 1].mean()))
 
+    in_proj = [i for i in range(n_count) if not is_ext_arr[i]]
+    min_deg = HERO_MIN_DEGREE or (max(8, int(np.percentile(deg[in_proj], 99.5))) if in_proj else 8)
+    def hero_ok(s):
+        if HERO_PREFIXES:
+            return any(s.startswith(p) for p in HERO_PREFIXES)
+        return bool(s) and not (set(s.lower().split("/")[:-1]) & SKIP_PARTS)
     candidates = []
     for i, n in enumerate(raw_nodes):
         s = (n.get("source_file") or "").replace("\\", "/")
-        if (s.startswith("core/") or s.startswith("XOS1 Frontend/src/")) and "vendor/" not in s and deg[i] >= 90:
+        if hero_ok(s) and "vendor/" not in s and deg[i] >= min_deg:
             d_center = math.hypot(float(pos[i, 0]), float(pos[i, 1]))
             candidates.append((deg[i] - d_center * 0.06, i))
     candidates.sort(reverse=True)
@@ -214,21 +329,19 @@ def main():
         for _, idx in candidates[:12]
     ]
 
-    # Area node counts from actual graph.json
-    area_node_cnt = collections.Counter()
-    for n in raw_nodes:
+    # Subsystems for the Report sheet: the project's own folders, with real file and line counts
+    R, lines_of = repo_facts(PROJECT_ROOT)
+    area_nodes, area_files, area_layers = collections.Counter(), collections.defaultdict(set), collections.defaultdict(collections.Counter)
+    for i, n in enumerate(raw_nodes):
         s = (n.get("source_file") or "").replace("\\", "/")
-        if not s:
-            area_node_cnt["external / stdlib"] += 1
-        elif s.startswith("NON-SHIPPINGS/"):
-            area_node_cnt["NON-SHIPPINGS"] += 1
-        elif s.startswith("XOS1 Frontend/"):
-            area_node_cnt["XOS1 Frontend"] += 1
-        elif s.startswith("core/"):
-            p = s.split("/")
-            area_node_cnt[f"core/{p[1]}" if len(p) > 2 else "core"] += 1
-        else:
-            area_node_cnt["root & tools"] += 1
+        if not s or is_ext_arr[i]:
+            continue
+        a = area_of(s, split) or "root files"
+        area_nodes[a] += 1
+        area_files[a].add(s)
+        area_layers[a][int(layers[i])] += 1
+    areas = [{"name": a, "nodes": c, "files": len(area_files[a]), "lines": sum(lines_of.get(f, 0) for f in area_files[a]),
+              "color": PALETTE[area_layers[a].most_common(1)[0][0]]} for a, c in area_nodes.most_common(8)]
 
     FT_MAP = {"code": 0, "rationale": 1, "concept": 2}
     nodes_out = []
@@ -290,46 +403,14 @@ def main():
         "concept_nodes": sum(1 for n in raw_nodes if n.get("file_type") == "concept"),
         "communities": len(comm_ids),
         "files_mapped": len({(n.get("source_file") or "").replace("\\", "/") for n in raw_nodes if n.get("source_file")}),
-        "scanned_files": 1758,
+        "scanned_files": R["code_files"],
         "extracted_pct": round(extr_count / max(1, extr_count + inf_count) * 100),
         "inferred_pct": round(inf_count / max(1, extr_count + inf_count) * 100),
         "hero_idx": int(hero_idx),
         "palette": PALETTE,
         "top_hubs": top_hubs_report,
-        "areas": [
-            {"name": "XOS1 Frontend", "nodes": area_node_cnt["XOS1 Frontend"], "files": 602, "lines": 74060, "color": "#f5c542"},
-            {"name": "NON-SHIPPINGS (tests & tools)", "nodes": area_node_cnt["NON-SHIPPINGS"], "files": 547, "lines": 129708, "color": "#ff3b6b"},
-            {"name": "core/web (bridge & tools)", "nodes": area_node_cnt["core/web"], "files": 170, "lines": 35711, "color": "#3898ff"},
-            {"name": "core/memory (NeuroTrace)", "nodes": area_node_cnt["core/memory"], "files": 75, "lines": 17566, "color": "#b87aff"},
-            {"name": "core/automation (WebSense & DeskFlow)", "nodes": area_node_cnt["core/automation"], "files": 75, "lines": 13497, "color": "#ff5533"},
-            {"name": "core/system_automation", "nodes": area_node_cnt["core/system_automation"], "files": 107, "lines": 9193, "color": "#ff5533"},
-            {"name": "core/priority_queue", "nodes": area_node_cnt["core/priority_queue"], "files": 70, "lines": 7792, "color": "#26d97f"},
-            {"name": "core/ai (pipeline & router)", "nodes": area_node_cnt["core/ai"], "files": 39, "lines": 16476, "color": "#b87aff"},
-        ],
-        # Verified repo-wide facts from NON-SHIPPINGS/docs/ARCHITECTURE/00-project-facts/project-facts.md (commit 64b07153)
-        "repo": {
-            "total_files": 2529,
-            "text_files": 2390,
-            "directories": 442,
-            "total_lines": 371664,
-            "code_lines": 317131,
-            "tokens": "5.56M",
-            "commits": 2563,
-            "started": "2026-06-16",
-            "python_files": 1028,
-            "python_lines": 196962,
-            "python_classes": 780,
-            "python_functions": 10646,
-            "ts_files": 530,
-            "ts_lines": 53864,
-            "tsx_files": 208,
-            "css_files": 103,
-            "css_lines": 9922,
-            "prompt_files": 361,
-            "test_files": 268,
-            "python_tests": 2494,
-            "tools_total": 205,
-        },
+        "areas": areas,
+        "repo": R,
     }
 
     payload = {
@@ -338,7 +419,11 @@ def main():
         "draw_edges": draw_edges,
         "adj_edges": all_pairs_for_adj,
     }
-    html = HTML_TEMPLATE.replace("__GRAPH_DATA__", json.dumps(payload, separators=(",", ":")))
+    name = PROJECT_NAME or (os.path.basename(os.path.normpath(PROJECT_ROOT)) if PROJECT_ROOT else "Codebase")
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or "codebase"
+    html = (HTML_TEMPLATE.replace("__PROJECT__", htmlmod.escape(name)).replace("__SLUG__", slug)
+            .replace("__NODES__", f"{n_count:,}")
+            .replace("__GRAPH_DATA__", json.dumps(payload, separators=(",", ":"))))
     with open(OUT_HTML, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"Wrote {OUT_HTML} ({os.path.getsize(OUT_HTML)/1024/1024:.2f} MB) in {time.time()-t0:.2f}s")
@@ -349,7 +434,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>XOS1 V17 — Whole Codebase Graphify</title>
+<title>__PROJECT__ · XGalaxy</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -511,9 +596,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <canvas id="canvas"></canvas>
 
 <div id="stamp">
-  <div class="s-kicker">XOS1 V17 · Graphify AST</div>
+  <div class="s-kicker">__PROJECT__ · Graphify AST</div>
   <div class="s-hero">
-    <span class="s-num" id="s-num">23,784</span>
+    <span class="s-num" id="s-num">__NODES__</span>
     <span class="s-unit">nodes</span>
   </div>
   <div class="s-line" id="s-line1"></div>
@@ -536,7 +621,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
 <div id="spotlight-bg">
   <div id="spotlight">
-    <input id="sp-input" type="text" placeholder="Search 23,784 nodes or files…">
+    <input id="sp-input" type="text" placeholder="Search __NODES__ nodes or files…">
     <div id="sp-list"></div>
   </div>
 </div>
@@ -569,7 +654,7 @@ const maxAreaNodes = Math.max(...meta.areas.map(a => a.nodes));
 document.getElementById("report-sheet").innerHTML = `
   <div class="r-top">
     <div>
-      <div class="r-kicker">XOS1 V17 · Whole Codebase &amp; Graphify Report</div>
+      <div class="r-kicker">__PROJECT__ · Whole Codebase &amp; Graphify Report</div>
       <div class="r-title">Architecture Scale &amp; Extraction Proof</div>
     </div>
     <button class="r-close" id="r-close-btn">Esc</button>
@@ -607,7 +692,7 @@ document.getElementById("report-sheet").innerHTML = `
         <div class="r-tr"><span>TypeScript &amp; React</span><b>${R.ts_files.toLocaleString()} files (${R.tsx_files} .tsx) · ${R.ts_lines.toLocaleString()} lines</b></div>
         <div class="r-tr"><span>CSS Stylesheets</span><b>${R.css_files} files · ${R.css_lines.toLocaleString()} lines</b></div>
         <div class="r-tr"><span>Tests</span><b>${R.test_files} files (${R.python_tests.toLocaleString()} Python tests)</b></div>
-        <div class="r-tr"><span>Prompts &amp; Tools</span><b>${R.prompt_files} prompts · ${R.tools_total} assistant tools</b></div>
+        <div class="r-tr"><span>Docs</span><b>${R.md_files.toLocaleString()} files · ${R.md_lines.toLocaleString()} lines</b></div>
         <div class="r-tr"><span>Git History</span><b>${R.commits.toLocaleString()} commits since ${R.started}</b></div>
         <div class="r-tr"><span>Graphify Confidence</span><b>${meta.extracted_pct}% AST extracted · ${meta.inferred_pct}% inferred</b></div>
       </div>
@@ -1387,7 +1472,7 @@ function export4K() {
   gl.viewport(0, 0, canvas.width, canvas.height);
   renderFrame();
   const a = document.createElement("a");
-  a.download = "XOS1-graphify-4K.png";
+  a.download = "__SLUG__-graphify-4K.png";
   a.href = dataUrl;
   a.click();
 }
@@ -1463,4 +1548,8 @@ resize();
 """
 
 if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit("usage: build_cosmic_graphify.py graph.json out.html [project folder]")
+    GRAPH_JSON, OUT_HTML = sys.argv[1], sys.argv[2]
+    PROJECT_ROOT = sys.argv[3] if len(sys.argv) > 3 else None
     main()

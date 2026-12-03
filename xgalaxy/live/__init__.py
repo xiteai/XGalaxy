@@ -138,8 +138,39 @@ class LiveTracker:
         path = os.path.normcase(os.path.abspath(path))
         return path == self.root_nc or path.startswith(self.root_nc + os.sep)
 
+    @staticmethod
+    def _script(cmd):
+        """('s', script) or ('m', module) the interpreter runs, else (None, None)."""
+        i = 1
+        while i < len(cmd):
+            a = cmd[i]
+            if a == "-m" and i + 1 < len(cmd):
+                return "m", cmd[i + 1]
+            if a.startswith("-m") and len(a) > 2:
+                return "m", a[2:]
+            if a == "-c":
+                return None, None
+            if a in ("-X", "-W", "-Q"):
+                i += 2
+                continue
+            if a.startswith("-"):
+                i += 1
+                continue
+            return "s", a
+        return None, None
+
+    def _auto(self, cwd, cmd):
+        """No watch text: the app counts when the script it runs (or the module, for -m) lives in the mapped folder."""
+        kind, arg = self._script(cmd)
+        if not kind or not cwd:
+            return False
+        if kind == "s":
+            return self._inside(os.path.join(cwd, arg))
+        top = os.path.join(cwd, arg.split(".")[0])
+        return any(os.path.exists(c) and self._inside(c) for c in (top, top + ".py"))
+
     def _ours(self, p, cmd):
-        """The watched name alone isn't enough (another project can have its own run_lite.py): the script must
+        """The watched name alone isn't enough (another project can have a script of the same name): the script must
         live in the chosen folder, or, for `python -m`, the app must run from it. Verdicts are cached per pid."""
         v = self.verdict.get((p.pid, self.watch))
         if v is None:
@@ -148,7 +179,9 @@ class LiveTracker:
             except psutil.Error:
                 cwd = None
             hits = [a for a in cmd if self.watch in a.lower()]
-            if cwd and any(self._inside(os.path.join(cwd, a)) for a in hits):
+            if not self.watch:
+                v = self._auto(cwd, cmd)
+            elif cwd and any(self._inside(os.path.join(cwd, a)) for a in hits):
                 v = True
             else:
                 v = bool(cwd and self._inside(cwd) and not any(os.path.isabs(a) for a in hits))
@@ -156,12 +189,12 @@ class LiveTracker:
         return v
 
     def _matches(self):
-        me, found = os.getpid(), {}
+        me, found = {os.getpid(), os.getppid()}, {}
         live = set()
         for p in psutil.process_iter(["pid", "ppid", "name", "cmdline"]):
             try:
                 cmd = p.info["cmdline"] or []
-                if p.info["pid"] != me and "python" in (p.info["name"] or "").lower() \
+                if p.info["pid"] not in me and "python" in (p.info["name"] or "").lower() \
                         and self.watch in " ".join(cmd).lower():
                     live.add(p.pid)
                     if self._ours(p, cmd):

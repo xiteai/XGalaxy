@@ -3,7 +3,8 @@
   const S = { neurons: true, dim: .16, paused: false, follow: false, advanced: false, recording: null, glow: 1800, speed: 950 };
   const heat = new Map(), totals = new Map(), lastFire = new Map(), travels = [], feed = [];
   let fireCount = 0, fireRate = 0, looping = false, isApp = false;
-  const post = (u, b) => fetch(u, { method: "POST", body: JSON.stringify(b || {}) }).then(r => r.json()).catch(() => ({}));
+  const post = (u, b) => fetch(u, { method: "POST", headers: { "Content-Type": "application/json", "X-XGalaxy": window.XG_TOKEN || "" },
+    body: JSON.stringify(b || {}) }).then(r => r.json()).catch(() => ({}));
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const col = i => PALETTE[nodes[i][5]] || "#ffffff";
   const RGBA = new Map();
@@ -81,7 +82,7 @@
   const panel = document.createElement("div"); panel.id = "gg-panel";
   panel.innerHTML = `
     <h4>Live</h4>
-    <div class="gg-row">Watch process<input type="text" id="gg-watch" spellcheck="false"></div>
+    <div class="gg-row">Watch process<input type="text" id="gg-watch" spellcheck="false" placeholder="auto"></div>
     <div class="gg-row">Pause live<div class="gg-sw" data-k="paused"></div></div>
     <h4>Neurons</h4>
     <div class="gg-row">Show neurons<div class="gg-sw on" data-k="neurons"></div></div>
@@ -98,7 +99,7 @@
       <div class="gg-row">Camera follows activity<div class="gg-sw" data-k="follow"></div></div>
       <div class="gg-row">Record session<div class="gg-sw" data-k="recording"></div></div>
       <h4>Hottest code <span id="gg-hotn" style="letter-spacing:0;text-transform:none"></span></h4>
-      <div class="gg-list" id="gg-hot"><div class="s">Nothing yet. Start run_lite.py.</div></div>
+      <div class="gg-list" id="gg-hot"><div class="s">Nothing yet. Start your app.</div></div>
       <div id="gg-insp"></div>
       <h4>Call feed</h4>
       <div class="gg-list" id="gg-feed"></div>
@@ -139,7 +140,7 @@
   $("gg-clear").onclick = clearAll;
   $("gg-pick").onclick = async () => { toast("Pick a folder in the dialog…"); const r = await post("/pick"); if (r.folder) location.reload(); };
   $("gg-rescan").onclick = async () => { await post("/rescan"); location.reload(); };
-  $("gg-watch").onchange = e => { post("/settings", { watch: e.target.value }); toast("Watching for “" + e.target.value + "”"); };
+  $("gg-watch").onchange = e => { post("/settings", { watch: e.target.value }); toast(e.target.value.trim() ? "Watching for “" + e.target.value.trim() + "”" : "Watching any Python app run from this folder"); };
   $("gg-dim").oninput = e => { S.dim = +e.target.value; wake(); };
   $("gg-glow").oninput = e => S.glow = +e.target.value;
   $("gg-speed").oninput = e => S.speed = +e.target.value;
@@ -172,7 +173,7 @@
   function renderHot() {
     const top = [...totals].sort((a, b) => b[1] - a[1]).slice(0, 25);
     $("gg-hotn").textContent = totals.size ? `· ${totals.size} seen` : "";
-    $("gg-hot").innerHTML = top.map(([i, n]) => row(i, n + "×")).join("") || '<div class="s">Nothing yet. Start run_lite.py.</div>';
+    $("gg-hot").innerHTML = top.map(([i, n]) => row(i, n + "×")).join("") || '<div class="s">Nothing yet. Start your app.</div>';
     bindRows($("gg-hot"));
   }
   setInterval(() => {
