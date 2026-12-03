@@ -9,4 +9,6 @@ Apache License, Version 2.0. graphify is installed as a dependency and is not
 modified or redistributed here. "Graphify" is a name of its respective owners;
 XGalaxy is not affiliated with or endorsed by them.
 
-Live tracking uses py-spy (MIT), psutil (BSD-3-Clause) and pywebview (BSD-3-Clause).
+Live tracking uses debugpy (MIT) for attaching the tracer, Austin (GPL-3.0, run as a separate program),
+austin-python (GPL-3.0), py-spy (MIT), psutil (BSD-3-Clause) and pywebview (BSD-3-Clause). These are
+installed as dependencies and are not modified or redistributed here.

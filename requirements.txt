@@ -1,5 +1,8 @@
 graphifyy==0.9.125
+austin-dist>=4.1
+austin-python>=2.8
 numpy
 psutil
 py-spy
 pywebview
+debugpy

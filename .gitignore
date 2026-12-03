@@ -9,3 +9,4 @@ config.json
 graphify-out/
 *.html
 !cosmic/*.html
+.runtime/
